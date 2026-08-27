@@ -512,9 +512,16 @@ def check_git_repository(path: bytes) -> None:
     This only does a basic sanity check and doesn't actually verify the index.
 
     :param path: filesystem path.
-    :raises RuntimeError: if path isn't a folder with a `.git` sub-folder.
+    :raises RuntimeError: if path isn't a folder with a Git metadata directory.
 
     >>> check_git_repository(join(TESTDIR, b"git/"))
+    >>> worktree = join(TESTDIR, b"worktree")
+    >>> _ = isdir(worktree) or os.mkdir(worktree)
+    >>> with open(join(worktree, GIT_DIR), "w", encoding="utf-8") as git_file:
+    ...     _ = git_file.write("gitdir: ../git/.git\\n")
+    >>> check_git_repository(worktree)
+    >>> os.remove(join(worktree, GIT_DIR))
+    >>> os.rmdir(worktree)
     """
     path_str = fsdecode(path)
     msg = f"'{path_str}' "
@@ -528,10 +535,28 @@ def check_git_repository(path: bytes) -> None:
     if not exists(git_dir):
         msg += "is not a Git repository.."
         raise RuntimeError(msg)
-    if not isdir(git_dir):
-        git_str = fsdecode(git_dir)
-        msg = f"Bad Git repo '{path_str}': '{git_str}' is not a directory."
-        raise RuntimeError(msg)
+    if isdir(git_dir):
+        return
+
+    # A linked worktree stores a relative or absolute pointer in `.git`
+    # instead of a Git directory. Resolve it relative to the worktree root,
+    # matching Git's worktree file format.
+    try:
+        with open(git_dir, encoding="utf-8") as git_file:
+            git_pointer = git_file.readline().strip()
+    except (OSError, UnicodeError):
+        git_pointer = ""
+
+    if git_pointer.startswith("gitdir:"):
+        worktree_git_dir = git_pointer[len("gitdir:") :].strip()
+        if not os.path.isabs(worktree_git_dir):
+            worktree_git_dir = os.path.abspath(os.path.join(path_str, worktree_git_dir))
+        if os.path.isdir(worktree_git_dir):
+            return
+
+    git_str = fsdecode(git_dir)
+    msg = f"Bad Git repo '{path_str}': '{git_str}' is not a directory."
+    raise RuntimeError(msg)
 
 
 def load_dependabot_config(config_yml: bytes) -> CommentedMap | dict:
